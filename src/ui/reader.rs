@@ -1,7 +1,7 @@
 use crate::formats::epub_loader::{EpubBlock, EpubDocument};
 use crate::formats::pdf_loader::{PageTextureState, PdfDocumentHandle};
 use crate::state::{EpubColorScheme, EpubFontChoice, ReaderSettings, ReadingMode};
-use crate::theme::BluePagesTheme;
+use crate::theme::{BluePagesTheme, ThemePalette};
 use crate::ui::icons;
 use egui::{Align, Color32, FontId, Key, Layout, Margin, RichText, Rounding, Sense, Stroke, Vec2};
 use std::collections::HashMap;
@@ -71,6 +71,7 @@ impl ActiveDocument {
 pub enum ReaderAction {
     None,
     BackToHome,
+    OpenFileDialog,
 }
 
 pub struct ReaderView {
@@ -101,6 +102,7 @@ impl ReaderView {
         &mut self,
         ctx: &egui::Context,
         settings: &mut ReaderSettings,
+        pal: &ThemePalette,
     ) -> (ReaderAction, bool) {
         if let ActiveDocument::Pdf(pdf) = &mut self.document {
             pdf.poll_results(ctx);
@@ -163,18 +165,28 @@ impl ReaderView {
 
         let (cur_page, total_pages, percent) = self.document.page_and_percent(self.current_index);
 
-        // Barra superior do leitor (ícones 100% vetoriais — zero glifos □)
+        // Barra superior enxuta e minimalista (ações agrupadas com respiro)
         egui::TopBottomPanel::top("blue_pages_reader_topbar")
-            .exact_height(54.0)
+            .exact_height(50.0)
             .frame(
                 egui::Frame::none()
-                    .fill(BluePagesTheme::BG_READER_BAR)
-                    .stroke(Stroke::new(1.0_f32, BluePagesTheme::BORDER))
-                    .inner_margin(Margin::symmetric(16.0, 6.0)),
+                    .fill(pal.bg_surface)
+                    .inner_margin(Margin::symmetric(14.0, 6.0)),
             )
             .show(ctx, |ui| {
+                let panel_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(panel_rect.left() - 14.0, panel_rect.bottom() + 6.0),
+                        egui::pos2(panel_rect.right() + 14.0, panel_rect.bottom() + 6.0),
+                    ],
+                    Stroke::new(1.0_f32, pal.border_subtle),
+                );
+
                 ui.horizontal_centered(|ui| {
-                    if icons::back_arrow_button(ui)
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    if icons::back_arrow_button(ui, pal)
                         .on_hover_text("Voltar para Início")
                         .clicked()
                     {
@@ -185,44 +197,61 @@ impl ReaderView {
                         action = ReaderAction::BackToHome;
                     }
 
-                    ui.add_space(6.0);
+                    if icons::open_file_button(ui, pal)
+                        .on_hover_text("Abrir outro livro (.epub ou .pdf)")
+                        .clicked()
+                    {
+                        action = ReaderAction::OpenFileDialog;
+                    }
 
-                    if icons::toc_toggle_button(ui, settings.show_toc_sidebar)
-                        .on_hover_text("Mostrar ou ocultar o sumário lateral")
+                    draw_toolbar_divider(ui, pal.border_subtle);
+
+                    if icons::toc_toggle_button(ui, settings.show_toc_sidebar, pal)
+                        .on_hover_text("Mostrar ou ocultar sumário")
                         .clicked()
                     {
                         settings.show_toc_sidebar = !settings.show_toc_sidebar;
                         progress_changed = true;
                     }
 
-                    ui.add_space(10.0);
+                    ui.add_space(6.0);
 
+                    let title_text = truncate_chars(self.document.title(), 44);
+                    let subtitle_text = truncate_chars(&self.document.subtitle(self.current_index), 52);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(
-                            RichText::new(self.document.title().to_uppercase())
-                                .size(11.0)
-                                .color(BluePagesTheme::TEXT_SECONDARY),
+                            RichText::new(title_text)
+                                .size(11.5)
+                                .color(pal.text_muted),
                         );
                         ui.label(
-                            RichText::new(self.document.subtitle(self.current_index))
-                                .size(14.0)
+                            RichText::new(subtitle_text)
+                                .size(13.5)
                                 .strong()
-                                .color(BluePagesTheme::TEXT_PRIMARY),
+                                .color(pal.text_primary),
                         );
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icons::settings_toggle_button(ui, self.show_settings_panel)
-                            .on_hover_text("Fontes, cores e ajustes de leitura")
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                        if icons::focus_toggle_button(ui, self.is_fullscreen, pal)
+                            .on_hover_text("Modo foco / Tela cheia (F)")
+                            .clicked()
+                        {
+                            self.is_fullscreen = !self.is_fullscreen;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
+                        }
+
+                        if icons::settings_toggle_button(ui, self.show_settings_panel, pal)
+                            .on_hover_text("Aparência, tema e fonte")
                             .clicked()
                         {
                             self.show_settings_panel = !self.show_settings_panel;
                         }
 
-                        ui.add_space(8.0);
-
-                        if icons::mode_toggle_button(ui, settings.mode)
+                        if icons::mode_toggle_button(ui, settings.mode, pal)
                             .on_hover_text("Alternar entre Por páginas e Rolagem vertical")
                             .clicked()
                         {
@@ -235,20 +264,11 @@ impl ReaderView {
                             progress_changed = true;
                         }
 
-                        ui.add_space(10.0);
+                        draw_toolbar_divider(ui, pal.border_subtle);
 
                         let next_enabled = self.current_index + 1 < total;
-                        if ui
-                            .add_enabled(
-                                next_enabled,
-                                egui::Button::new(
-                                    RichText::new("»")
-                                        .size(19.0)
-                                        .color(BluePagesTheme::TEXT_PRIMARY),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_text("Próximo")
+                        if icons::nav_chevron_button(ui, true, next_enabled, pal)
+                            .on_hover_text("Próximo (→)")
                             .clicked()
                         {
                             self.current_index += 1;
@@ -259,17 +279,8 @@ impl ReaderView {
                         }
 
                         let prev_enabled = self.current_index > 0;
-                        if ui
-                            .add_enabled(
-                                prev_enabled,
-                                egui::Button::new(
-                                    RichText::new("«")
-                                        .size(19.0)
-                                        .color(BluePagesTheme::TEXT_PRIMARY),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_text("Anterior")
+                        if icons::nav_chevron_button(ui, false, prev_enabled, pal)
+                            .on_hover_text("Anterior (←)")
                             .clicked()
                         {
                             self.current_index -= 1;
@@ -282,35 +293,33 @@ impl ReaderView {
                 });
             });
 
-        // Barra inferior com barra de progresso + páginas + porcentagem + controle de zoom
+        // Rodapé minimalista: barra de progresso fina + metadados discretos + zoom
         egui::TopBottomPanel::bottom("blue_pages_reader_bottombar")
-            .exact_height(52.0)
+            .exact_height(40.0)
             .frame(
                 egui::Frame::none()
-                    .fill(BluePagesTheme::BG_READER_BAR)
-                    .stroke(Stroke::new(1.0_f32, BluePagesTheme::BORDER))
-                    .inner_margin(Margin::symmetric(16.0, 6.0)),
+                    .fill(pal.bg_surface)
+                    .inner_margin(Margin::symmetric(16.0, 4.0)),
             )
             .show(ctx, |ui| {
-                // Linha fina de progresso no topo da barra inferior
                 let panel_rect = ui.max_rect();
                 let bar_rect = egui::Rect::from_min_max(
-                    egui::pos2(panel_rect.left() - 16.0, panel_rect.top() - 6.0),
-                    egui::pos2(panel_rect.right() + 16.0, panel_rect.top() - 3.0),
+                    egui::pos2(panel_rect.left() - 16.0, panel_rect.top() - 4.0),
+                    egui::pos2(panel_rect.right() + 16.0, panel_rect.top() - 1.5),
                 );
                 let fill_w = bar_rect.width() * (percent / 100.0).clamp(0.0, 1.0);
                 ui.painter()
-                    .rect_filled(bar_rect, Rounding::ZERO, BluePagesTheme::PROGRESS_BG);
+                    .rect_filled(bar_rect, Rounding::ZERO, pal.progress_track);
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height())),
                     Rounding::ZERO,
-                    BluePagesTheme::ACCENT,
+                    pal.progress_fill,
                 );
 
                 ui.horizontal_centered(|ui| {
                     let status_text = if self.document.is_epub() {
                         format!(
-                            "Pág. ~{} de {}  ·  Cap. {} de {}  ·  {:.0}%  ·  Setas Esq/Dir  ·  F tela cheia",
+                            "Pág. ~{} de {}  ·  Cap. {} de {}  ·  {:.1}%",
                             cur_page,
                             total_pages,
                             self.current_index + 1,
@@ -318,80 +327,76 @@ impl ReaderView {
                             percent
                         )
                     } else {
-                        format!(
-                            "Página {} de {}  ·  {:.0}%  ·  Setas Esq/Dir  ·  F tela cheia",
-                            cur_page, total_pages, percent
-                        )
+                        format!("Página {} de {}  ·  {:.1}%", cur_page, total_pages, percent)
                     };
 
-                    egui::Frame::none()
-                        .fill(BluePagesTheme::BG_PILL)
-                        .rounding(Rounding::same(16.0))
-                        .inner_margin(Margin::symmetric(14.0, 5.0))
-                        .show(ui, |ui| {
-                            ui.label(icons::small_pill_text(
-                                status_text,
-                                BluePagesTheme::TEXT_SECONDARY,
-                            ));
-                        });
+                    ui.label(
+                        RichText::new(status_text)
+                            .size(12.5)
+                            .color(pal.text_secondary),
+                    )
+                    .on_hover_text("Atalhos: Setas ←/→ navegar · F tela cheia · +/- ou Ctrl+Scroll zoom");
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let pct = (settings.zoom * 100.0).round() as i32;
-                        ui.label(
-                            RichText::new(format!("{}%", pct))
-                                .size(12.5)
-                                .color(BluePagesTheme::TEXT_SECONDARY),
-                        );
 
-                        ui.add_space(6.0);
+                        let reset_btn = ui.add(
+                            egui::Button::new(
+                                RichText::new(format!("{}%", pct))
+                                    .size(12.0)
+                                    .color(pal.text_secondary),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(6.0)),
+                        );
+                        if reset_btn
+                            .on_hover_text("Resetar zoom para 100% (Ctrl+0)")
+                            .clicked()
+                        {
+                            settings.zoom = 1.0;
+                        }
 
                         ui.scope(|ui| {
-                            ui.visuals_mut().selection.bg_fill = BluePagesTheme::ACCENT;
-                            ui.visuals_mut().widgets.inactive.bg_fill = BluePagesTheme::PROGRESS_BG;
+                            ui.visuals_mut().selection.bg_fill = pal.accent;
+                            ui.visuals_mut().widgets.inactive.bg_fill = pal.progress_track;
+                            ui.spacing_mut().slider_width = 96.0;
                             ui.add(
                                 egui::Slider::new(&mut settings.zoom, 0.5..=2.2)
                                     .show_value(false)
                                     .trailing_fill(true),
                             );
                         });
-
-                        ui.add_space(6.0);
-
-                        let reset_btn = ui.add(
-                            egui::Button::new(
-                                RichText::new(format!("{}%", pct))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(BluePagesTheme::ACCENT),
-                            )
-                            .fill(BluePagesTheme::BG_READER_BAR)
-                            .stroke(Stroke::new(1.0_f32, BluePagesTheme::ACCENT))
-                            .rounding(Rounding::same(6.0)),
-                        );
-                        if reset_btn.on_hover_text("Resetar zoom para 100%").clicked() {
-                            settings.zoom = 1.0;
-                        }
                     });
                 });
             });
 
-        // Painel lateral ESQUERDO: Sumário / Navegação do livro com destaque de onde você está
+        // Sumário lateral limpo e sem poluição visual
         if settings.show_toc_sidebar {
             egui::SidePanel::left("blue_pages_toc_sidebar")
-                .exact_width(270.0)
+                .exact_width(264.0)
                 .frame(
                     egui::Frame::none()
-                        .fill(BluePagesTheme::BG_NAVBAR)
-                        .stroke(Stroke::new(1.0_f32, BluePagesTheme::BORDER))
-                        .inner_margin(Margin::same(14.0)),
+                        .fill(pal.bg_surface)
+                        .inner_margin(Margin::same(16.0)),
                 )
                 .show(ctx, |ui| {
+                    let panel_rect = ui.max_rect();
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(panel_rect.right() + 16.0, panel_rect.top() - 16.0),
+                            egui::pos2(panel_rect.right() + 16.0, panel_rect.bottom() + 16.0),
+                        ],
+                        Stroke::new(1.0_f32, pal.border_subtle),
+                    );
+
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("Sumário")
-                                .size(16.5)
+                                .size(15.5)
                                 .strong()
-                                .color(BluePagesTheme::TEXT_PRIMARY),
+                                .color(pal.text_primary),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
@@ -399,7 +404,7 @@ impl ReaderView {
                                     egui::Button::new(
                                         RichText::new("×")
                                             .size(16.0)
-                                            .color(BluePagesTheme::TEXT_MUTED),
+                                            .color(pal.text_muted),
                                     )
                                     .frame(false),
                                 )
@@ -412,60 +417,38 @@ impl ReaderView {
                         });
                     });
 
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
 
-                    // Cartão compacto de progresso atual (páginas + porcentagem)
-                    egui::Frame::none()
-                        .fill(BluePagesTheme::BG_CARD)
-                        .rounding(Rounding::same(10.0))
-                        .stroke(Stroke::new(1.0_f32, BluePagesTheme::BORDER))
-                        .inner_margin(Margin::same(10.0))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let page_lbl = if self.document.is_epub() {
-                                    format!("Pág. ~{} de {}", cur_page, total_pages)
-                                } else {
-                                    format!("Página {} de {}", cur_page, total_pages)
-                                };
-                                ui.label(
-                                    RichText::new(page_lbl)
-                                        .size(12.5)
-                                        .color(BluePagesTheme::TEXT_SECONDARY),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(format!("{:.0}%", percent))
-                                            .size(13.0)
-                                            .strong()
-                                            .color(BluePagesTheme::ACCENT),
-                                    );
-                                });
-                            });
-                            ui.add_space(6.0);
-                            let bar_w = ui.available_width();
-                            let (bar_rect, _) =
-                                ui.allocate_exact_size(Vec2::new(bar_w, 5.0), Sense::hover());
-                            ui.painter().rect_filled(
-                                bar_rect,
-                                Rounding::same(3.0),
-                                BluePagesTheme::PROGRESS_BG,
-                            );
-                            let fill_rect = egui::Rect::from_min_size(
-                                bar_rect.min,
-                                Vec2::new(
-                                    (bar_rect.width() * (percent / 100.0)).max(6.0),
-                                    bar_rect.height(),
-                                ),
-                            );
-                            ui.painter().rect_filled(
-                                fill_rect,
-                                Rounding::same(3.0),
-                                BluePagesTheme::ACCENT,
+                    ui.horizontal(|ui| {
+                        let page_lbl = if self.document.is_epub() {
+                            format!("Pág. ~{} de {}", cur_page, total_pages)
+                        } else {
+                            format!("Página {} de {}", cur_page, total_pages)
+                        };
+                        ui.label(
+                            RichText::new(page_lbl)
+                                .size(12.0)
+                                .color(pal.text_secondary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{:.0}%", percent))
+                                    .size(12.5)
+                                    .strong()
+                                    .color(pal.accent),
                             );
                         });
+                    });
+                    ui.add_space(6.0);
+                    icons::draw_slim_progress_bar(
+                        ui,
+                        ui.available_width(),
+                        3.5,
+                        percent / 100.0,
+                        pal,
+                    );
 
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
 
                     match &self.document {
                         ActiveDocument::Epub { doc, .. } => {
@@ -473,49 +456,41 @@ impl ReaderView {
                                 .id_salt("toc_epub_scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
                                     for (idx, chap) in doc.chapters.iter().enumerate() {
                                         let is_current = idx == self.current_index;
                                         let (row_rect, resp) = ui.allocate_exact_size(
-                                            Vec2::new(ui.available_width(), 34.0),
+                                            Vec2::new(ui.available_width(), 32.0),
                                             Sense::click(),
                                         );
 
                                         let bg = if is_current {
-                                            BluePagesTheme::ACCENT_SOFT
+                                            pal.accent_soft
                                         } else if resp.hovered() {
-                                            BluePagesTheme::BG_CARD
+                                            pal.bg_hover
                                         } else {
                                             Color32::TRANSPARENT
                                         };
                                         ui.painter()
-                                            .rect_filled(row_rect, Rounding::same(7.0), bg);
+                                            .rect_filled(row_rect, Rounding::same(8.0), bg);
 
                                         if is_current {
-                                            // Barra lateral azul indicando exatamente onde você está
                                             let indicator = egui::Rect::from_min_size(
-                                                egui::pos2(row_rect.left(), row_rect.top() + 5.0),
-                                                Vec2::new(3.5, row_rect.height() - 10.0),
+                                                egui::pos2(row_rect.left() + 2.0, row_rect.top() + 7.0),
+                                                Vec2::new(3.0, row_rect.height() - 14.0),
                                             );
                                             ui.painter().rect_filled(
                                                 indicator,
                                                 Rounding::same(2.0),
-                                                BluePagesTheme::ACCENT,
+                                                pal.accent,
                                             );
                                         }
 
-                                        let title_short = if chap.title.chars().count() > 26 {
-                                            format!(
-                                                "{}...",
-                                                chap.title.chars().take(26).collect::<String>()
-                                            )
-                                        } else {
-                                            chap.title.clone()
-                                        };
-
+                                        let title_short = truncate_chars(&chap.title, 25);
                                         let text_col = if is_current {
-                                            BluePagesTheme::TEXT_PRIMARY
+                                            pal.text_primary
                                         } else {
-                                            BluePagesTheme::TEXT_SECONDARY
+                                            pal.text_secondary
                                         };
 
                                         ui.painter().text(
@@ -541,13 +516,32 @@ impl ReaderView {
                                 ui.label(
                                     RichText::new("Ir para:")
                                         .size(12.5)
-                                        .color(BluePagesTheme::TEXT_SECONDARY),
+                                        .color(pal.text_secondary),
                                 );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.page_input_buf)
-                                        .desired_width(54.0),
-                                );
-                                if ui.button("Ir").clicked() {
+                                egui::Frame::none()
+                                    .fill(pal.bg_input)
+                                    .rounding(Rounding::same(8.0))
+                                    .inner_margin(Margin::symmetric(8.0, 4.0))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.page_input_buf)
+                                                .frame(false)
+                                                .desired_width(44.0),
+                                        );
+                                    });
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Ir")
+                                                .size(12.5)
+                                                .color(pal.accent),
+                                        )
+                                        .fill(pal.accent_soft)
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(8.0)),
+                                    )
+                                    .clicked()
+                                {
                                     if let Ok(p) = self.page_input_buf.trim().parse::<usize>() {
                                         if p >= 1 && p <= pdf_total {
                                             self.current_index = p - 1;
@@ -558,7 +552,7 @@ impl ReaderView {
                                     }
                                 }
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
 
                             egui::ScrollArea::vertical()
                                 .id_salt("toc_pdf_scroll")
@@ -571,24 +565,24 @@ impl ReaderView {
                                             Sense::click(),
                                         );
                                         let bg = if is_current {
-                                            BluePagesTheme::ACCENT_SOFT
+                                            pal.accent_soft
                                         } else if resp.hovered() {
-                                            BluePagesTheme::BG_CARD
+                                            pal.bg_hover
                                         } else {
                                             Color32::TRANSPARENT
                                         };
                                         ui.painter()
-                                            .rect_filled(row_rect, Rounding::same(6.0), bg);
+                                            .rect_filled(row_rect, Rounding::same(8.0), bg);
 
                                         if is_current {
                                             let indicator = egui::Rect::from_min_size(
-                                                egui::pos2(row_rect.left(), row_rect.top() + 4.0),
-                                                Vec2::new(3.5, row_rect.height() - 8.0),
+                                                egui::pos2(row_rect.left() + 2.0, row_rect.top() + 6.0),
+                                                Vec2::new(3.0, row_rect.height() - 12.0),
                                             );
                                             ui.painter().rect_filled(
                                                 indicator,
                                                 Rounding::same(2.0),
-                                                BluePagesTheme::ACCENT,
+                                                pal.accent,
                                             );
                                         }
 
@@ -600,9 +594,9 @@ impl ReaderView {
                                             format!("Página {}", idx + 1),
                                             FontId::proportional(13.0),
                                             if is_current {
-                                                BluePagesTheme::TEXT_PRIMARY
+                                                pal.text_primary
                                             } else {
-                                                BluePagesTheme::TEXT_SECONDARY
+                                                pal.text_secondary
                                             },
                                         );
                                         ui.painter().text(
@@ -610,7 +604,7 @@ impl ReaderView {
                                             egui::Align2::RIGHT_CENTER,
                                             format!("{:.0}%", pct_page),
                                             FontId::proportional(11.5),
-                                            BluePagesTheme::TEXT_MUTED,
+                                            pal.text_muted,
                                         );
 
                                         if resp.clicked() {
@@ -627,49 +621,90 @@ impl ReaderView {
                 });
         }
 
-        // Painel lateral DIREITO: Ajustes (Modo, Cores do EPUB, Fontes do EPUB, Tamanho da fonte)
+        // Painel lateral DIREITO: Aparência, tema global, fontes e modo de leitura
         if self.show_settings_panel {
             egui::SidePanel::right("blue_pages_reader_settings")
-                .exact_width(290.0)
+                .exact_width(284.0)
                 .frame(
                     egui::Frame::none()
-                        .fill(BluePagesTheme::BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, BluePagesTheme::BORDER))
+                        .fill(pal.bg_surface)
                         .inner_margin(Margin::same(16.0)),
                 )
                 .show(ctx, |ui| {
+                    let panel_rect = ui.max_rect();
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(panel_rect.left() - 16.0, panel_rect.top() - 16.0),
+                            egui::pos2(panel_rect.left() - 16.0, panel_rect.bottom() + 16.0),
+                        ],
+                        Stroke::new(1.0_f32, pal.border_subtle),
+                    );
+
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.label(
-                            RichText::new("Ajustes de Leitura")
-                                .size(17.0)
-                                .strong()
-                                .color(BluePagesTheme::TEXT_PRIMARY),
-                        );
-                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Aparência e Leitura")
+                                    .size(15.5)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("×")
+                                                .size(16.0)
+                                                .color(pal.text_muted),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("Fechar ajustes")
+                                    .clicked()
+                                {
+                                    self.show_settings_panel = false;
+                                }
+                            });
+                        });
+                        ui.add_space(14.0);
 
                         // Modo de exibição
                         ui.label(
                             RichText::new("Modo de exibição")
-                                .size(13.0)
+                                .size(12.5)
                                 .strong()
-                                .color(BluePagesTheme::TEXT_SECONDARY),
+                                .color(pal.text_secondary),
                         );
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
+                            let paged_sel = settings.mode == ReadingMode::Paged;
                             if ui
-                                .selectable_label(
-                                    settings.mode == ReadingMode::Paged,
-                                    "Por páginas",
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Por páginas")
+                                            .size(13.0)
+                                            .color(if paged_sel { pal.accent } else { pal.text_secondary }),
+                                    )
+                                    .fill(if paged_sel { pal.accent_soft } else { pal.bg_elevated })
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(8.0)),
                                 )
                                 .clicked()
                             {
                                 settings.mode = ReadingMode::Paged;
                                 progress_changed = true;
                             }
+
+                            let vert_sel = settings.mode == ReadingMode::Vertical;
                             if ui
-                                .selectable_label(
-                                    settings.mode == ReadingMode::Vertical,
-                                    "Rolagem vertical",
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Rolagem vertical")
+                                            .size(13.0)
+                                            .color(if vert_sel { pal.accent } else { pal.text_secondary }),
+                                    )
+                                    .fill(if vert_sel { pal.accent_soft } else { pal.bg_elevated })
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(8.0)),
                                 )
                                 .clicked()
                             {
@@ -680,79 +715,70 @@ impl ReaderView {
                             }
                         });
 
+                        ui.add_space(18.0);
+
+                        // Tema visual harmonizado para toda a interface e leitura
+                        ui.label(
+                            RichText::new("Tema de cores")
+                                .size(12.5)
+                                .strong()
+                                .color(pal.text_secondary),
+                        );
+                        ui.add_space(6.0);
+
+                        for &scheme in EpubColorScheme::ALL {
+                            let scheme_pal = BluePagesTheme::palette(scheme);
+                            let selected = settings.epub_theme == scheme;
+                            let (rect, resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 34.0),
+                                Sense::click(),
+                            );
+                            let bg = if selected {
+                                pal.accent_soft
+                            } else if resp.hovered() {
+                                pal.bg_hover
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
+
+                            let dot_center = egui::pos2(rect.left() + 18.0, rect.center().y);
+                            ui.painter()
+                                .circle_filled(dot_center, 8.0, scheme_pal.swatch_preview);
+                            ui.painter().circle_stroke(
+                                dot_center,
+                                8.0,
+                                Stroke::new(1.0_f32, scheme_pal.page_heading),
+                            );
+
+                            ui.painter().text(
+                                egui::pos2(rect.left() + 36.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                scheme.label(),
+                                FontId::proportional(13.5),
+                                if selected {
+                                    pal.accent
+                                } else {
+                                    pal.text_primary
+                                },
+                            );
+
+                            if resp.clicked() {
+                                settings.epub_theme = scheme;
+                                progress_changed = true;
+                            }
+                            ui.add_space(3.0);
+                        }
+
                         ui.add_space(16.0);
 
                         if self.document.is_epub() {
-                            // 1. Estilo de cores do EPUB
+                            // Personalização de fontes do EPUB (preservada integralmente)
                             ui.label(
-                                RichText::new("Estilo de cores do EPUB")
-                                    .size(13.0)
+                                RichText::new("Fonte do livro")
+                                    .size(12.5)
                                     .strong()
-                                    .color(BluePagesTheme::TEXT_SECONDARY),
-                            );
-                            ui.add_space(6.0);
-
-                            for &scheme in EpubColorScheme::ALL {
-                                let pal = BluePagesTheme::epub_palette(scheme);
-                                let selected = settings.epub_theme == scheme;
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 34.0),
-                                    Sense::click(),
-                                );
-                                let bg = if selected {
-                                    BluePagesTheme::ACCENT_SOFT
-                                } else if resp.hovered() {
-                                    BluePagesTheme::BG_CARD_HOVER
-                                } else {
-                                    BluePagesTheme::BG_INPUT
-                                };
-                                ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    Rounding::same(8.0),
-                                    Stroke::new(
-                                        if selected { 1.5_f32 } else { 1.0_f32 },
-                                        if selected {
-                                            BluePagesTheme::ACCENT
-                                        } else {
-                                            BluePagesTheme::BORDER
-                                        },
-                                    ),
-                                );
-
-                                // Bolinha de amostra da cor do papel + texto
-                                let dot_center = egui::pos2(rect.left() + 18.0, rect.center().y);
-                                ui.painter()
-                                    .circle_filled(dot_center, 8.5, pal.swatch_preview);
-                                ui.painter().circle_stroke(
-                                    dot_center,
-                                    8.5,
-                                    Stroke::new(1.0_f32, pal.heading),
-                                );
-
-                                ui.painter().text(
-                                    egui::pos2(rect.left() + 36.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    scheme.label(),
-                                    FontId::proportional(13.5),
-                                    BluePagesTheme::TEXT_PRIMARY,
-                                );
-
-                                if resp.clicked() {
-                                    settings.epub_theme = scheme;
-                                    progress_changed = true;
-                                }
-                                ui.add_space(4.0);
-                            }
-
-                            ui.add_space(14.0);
-
-                            // 2. Personalização de fontes do EPUB (cada opção renderizada na própria fonte!)
-                            ui.label(
-                                RichText::new("Fonte do EPUB")
-                                    .size(13.0)
-                                    .strong()
-                                    .color(BluePagesTheme::TEXT_SECONDARY),
+                                    .color(pal.text_secondary),
                             );
                             ui.add_space(6.0);
 
@@ -764,50 +790,43 @@ impl ReaderView {
                                     Sense::click(),
                                 );
                                 let bg = if selected {
-                                    BluePagesTheme::ACCENT_SOFT
+                                    pal.accent_soft
                                 } else if resp.hovered() {
-                                    BluePagesTheme::BG_CARD_HOVER
+                                    pal.bg_hover
                                 } else {
-                                    BluePagesTheme::BG_INPUT
+                                    Color32::TRANSPARENT
                                 };
                                 ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
-                                if selected {
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        Rounding::same(8.0),
-                                        Stroke::new(1.2_f32, BluePagesTheme::ACCENT),
-                                    );
-                                }
                                 ui.painter().text(
                                     egui::pos2(rect.left() + 12.0, rect.center().y),
                                     egui::Align2::LEFT_CENTER,
                                     font_choice.label(),
                                     FontId::new(14.0, family),
                                     if selected {
-                                        BluePagesTheme::ACCENT
+                                        pal.accent
                                     } else {
-                                        BluePagesTheme::TEXT_PRIMARY
+                                        pal.text_primary
                                     },
                                 );
                                 if resp.clicked() {
                                     settings.epub_font = font_choice;
                                     progress_changed = true;
                                 }
-                                ui.add_space(4.0);
+                                ui.add_space(3.0);
                             }
 
                             ui.add_space(14.0);
 
-                            // 3. Tamanho da fonte
                             ui.label(
                                 RichText::new(format!(
                                     "Tamanho da fonte: {:.0} pt",
                                     settings.epub_font_size
                                 ))
-                                .size(13.0)
+                                .size(12.5)
                                 .strong()
-                                .color(BluePagesTheme::TEXT_SECONDARY),
+                                .color(pal.text_secondary),
                             );
+                            ui.add_space(4.0);
                             if ui
                                 .add(
                                     egui::Slider::new(&mut settings.epub_font_size, 13.0..=28.0)
@@ -820,35 +839,30 @@ impl ReaderView {
                         } else if let ActiveDocument::Pdf(pdf) = &self.document {
                             ui.label(
                                 RichText::new(format!("Motor PDF: {}", pdf.backend_name()))
-                                    .size(12.5)
-                                    .color(BluePagesTheme::TEXT_MUTED),
+                                    .size(12.0)
+                                    .color(pal.text_muted),
                             );
                         }
                     });
                 });
         }
 
-        // Fundo da área de leitura acompanha o tema escolhido para EPUB
-        let central_bg = if self.document.is_epub() {
-            BluePagesTheme::epub_palette(settings.epub_theme).reader_bg
-        } else {
-            BluePagesTheme::BG_READER
-        };
-
+        // Área central harmonizada ao tema ativo
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(central_bg))
+            .frame(egui::Frame::none().fill(pal.reader_bg))
             .show(ctx, |ui| {
                 let panel_rect = ui.max_rect();
 
                 match settings.mode {
                     ReadingMode::Paged => {
-                        self.render_paged_mode(ctx, ui, settings);
+                        self.render_paged_mode(ctx, ui, settings, pal);
 
                         if self.current_index > 0
                             && draw_floating_nav_arrow(
                                 ui,
                                 egui::pos2(panel_rect.left() + 34.0, panel_rect.center().y),
-                                "‹",
+                                false,
+                                pal,
                             )
                         {
                             self.current_index -= 1;
@@ -860,7 +874,8 @@ impl ReaderView {
                             && draw_floating_nav_arrow(
                                 ui,
                                 egui::pos2(panel_rect.right() - 34.0, panel_rect.center().y),
-                                "›",
+                                true,
+                                pal,
                             )
                         {
                             self.current_index += 1;
@@ -869,7 +884,7 @@ impl ReaderView {
                         }
                     }
                     ReadingMode::Vertical => {
-                        if self.render_vertical_mode(ctx, ui, settings) {
+                        if self.render_vertical_mode(ctx, ui, settings, pal) {
                             progress_changed = true;
                         }
                     }
@@ -884,6 +899,7 @@ impl ReaderView {
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         settings: &ReaderSettings,
+        pal: &ThemePalette,
     ) {
         let idx = self.current_index;
         egui::ScrollArea::both()
@@ -907,13 +923,13 @@ impl ReaderView {
                                     ui.add_space(8.0);
                                     ui.label(
                                         RichText::new(format!("Carregando página {}...", idx + 1))
-                                            .color(BluePagesTheme::TEXT_SECONDARY),
+                                            .color(pal.text_secondary),
                                     );
                                 }
                                 PageTextureState::Error(err) => {
                                     ui.label(
                                         RichText::new(format!("Erro ao renderizar página: {}", err))
-                                            .color(BluePagesTheme::DANGER),
+                                            .color(pal.danger),
                                     );
                                 }
                             }
@@ -934,6 +950,7 @@ impl ReaderView {
                                     &chapter.blocks,
                                     inline_textures,
                                     settings,
+                                    pal,
                                 );
                             }
                         }
@@ -948,6 +965,7 @@ impl ReaderView {
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         settings: &ReaderSettings,
+        pal: &ThemePalette,
     ) -> bool {
         let mut index_changed = false;
         let viewport_center_y = ui.clip_rect().center().y;
@@ -1002,28 +1020,28 @@ impl ReaderView {
                                             ui.painter().rect_filled(
                                                 slot_rect,
                                                 Rounding::same(8.0),
-                                                BluePagesTheme::BG_CARD,
+                                                pal.bg_elevated,
                                             );
                                             ui.painter().text(
                                                 slot_rect.center(),
                                                 egui::Align2::CENTER_CENTER,
                                                 format!("Carregando página {}...", page_idx + 1),
-                                                FontId::proportional(15.0),
-                                                BluePagesTheme::TEXT_MUTED,
+                                                FontId::proportional(14.5),
+                                                pal.text_muted,
                                             );
                                         }
                                         PageTextureState::Error(err) => {
                                             ui.painter().rect_filled(
                                                 slot_rect,
                                                 Rounding::same(8.0),
-                                                BluePagesTheme::BG_CARD,
+                                                pal.bg_elevated,
                                             );
                                             ui.painter().text(
                                                 slot_rect.center(),
                                                 egui::Align2::CENTER_CENTER,
                                                 format!("Erro pág. {}: {}", page_idx + 1, err),
                                                 FontId::proportional(14.0),
-                                                BluePagesTheme::DANGER,
+                                                pal.danger,
                                             );
                                         }
                                     }
@@ -1039,7 +1057,7 @@ impl ReaderView {
                                     ui.painter().rect_filled(
                                         slot_rect,
                                         Rounding::same(6.0),
-                                        BluePagesTheme::BG_CARD,
+                                        pal.bg_elevated,
                                     );
                                 }
 
@@ -1059,6 +1077,7 @@ impl ReaderView {
                                         &chapter.blocks,
                                         inline_textures,
                                         settings,
+                                        pal,
                                     );
                                 });
 
@@ -1104,16 +1123,16 @@ fn render_epub_chapter_card(
     blocks: &[EpubBlock],
     inline_textures: &mut HashMap<String, egui::TextureHandle>,
     settings: &ReaderSettings,
+    pal: &ThemePalette,
 ) {
     let col_width = (740.0 * settings.zoom).clamp(420.0, 1280.0);
     let font_size = settings.epub_font_size * settings.zoom.clamp(0.85, 1.5);
     let family = BluePagesTheme::epub_font_family(settings.epub_font);
-    let palette = BluePagesTheme::epub_palette(settings.epub_theme);
 
     egui::Frame::none()
-        .fill(palette.page_bg)
+        .fill(pal.page_bg)
         .rounding(Rounding::same(12.0))
-        .stroke(Stroke::new(1.0_f32, palette.page_border))
+        .stroke(Stroke::new(1.0_f32, pal.page_border))
         .inner_margin(Margin::symmetric(44.0, 36.0))
         .show(ui, |ui| {
             ui.set_width(col_width);
@@ -1123,7 +1142,7 @@ fn render_epub_chapter_card(
                         RichText::new(title)
                             .font(FontId::new(font_size * 1.45, family.clone()))
                             .strong()
-                            .color(palette.heading),
+                            .color(pal.page_heading),
                     )
                     .wrap(),
                 );
@@ -1138,7 +1157,7 @@ fn render_epub_chapter_card(
                                     RichText::new(text)
                                         .font(FontId::new(font_size * 1.2, family.clone()))
                                         .strong()
-                                        .color(palette.heading),
+                                        .color(pal.page_heading),
                                 )
                                 .wrap(),
                             );
@@ -1149,7 +1168,7 @@ fn render_epub_chapter_card(
                                 egui::Label::new(
                                     RichText::new(text)
                                         .font(FontId::new(font_size, family.clone()))
-                                        .color(palette.text),
+                                        .color(pal.page_text),
                                 )
                                 .wrap(),
                             );
@@ -1186,27 +1205,83 @@ fn render_epub_chapter_card(
         });
 }
 
-/// Botão circular flutuante de navegação lateral (`‹` / `›`)
-fn draw_floating_nav_arrow(ui: &mut egui::Ui, center: egui::Pos2, symbol: &str) -> bool {
-    let radius = 21.0;
+fn draw_toolbar_divider(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 18.0), Sense::hover());
+    let x = rect.center().x;
+    ui.painter().line_segment(
+        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+        Stroke::new(1.0_f32, color),
+    );
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() > max_chars {
+        format!("{}…", s.chars().take(max_chars).collect::<String>())
+    } else {
+        s.to_string()
+    }
+}
+
+/// Botão circular flutuante de navegação lateral com chevron vetorial fino.
+fn draw_floating_nav_arrow(
+    ui: &mut egui::Ui,
+    center: egui::Pos2,
+    forward: bool,
+    pal: &ThemePalette,
+) -> bool {
+    let radius = 19.0;
     let rect = egui::Rect::from_center_size(center, Vec2::splat(radius * 2.0));
-    let id = ui.make_persistent_id(format!("floating_arrow_{}", symbol));
+    let id = ui.make_persistent_id(if forward {
+        "floating_arrow_next"
+    } else {
+        "floating_arrow_prev"
+    });
     let response = ui.interact(rect, id, Sense::click());
 
     let bg = if response.hovered() {
-        Color32::from_rgba_unmultiplied(68, 72, 82, 230)
+        pal.floating_bg_hover
     } else {
-        Color32::from_rgba_unmultiplied(44, 46, 52, 200)
+        pal.floating_bg
     };
 
     ui.painter().circle_filled(center, radius, bg);
-    ui.painter().text(
-        center - Vec2::new(0.0, 1.0),
-        egui::Align2::CENTER_CENTER,
-        symbol,
-        FontId::proportional(24.0),
-        BluePagesTheme::TEXT_PRIMARY,
-    );
+    let fg = if response.hovered() {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+    let stroke = Stroke::new(1.8_f32, fg);
+    if forward {
+        ui.painter().line_segment(
+            [
+                egui::pos2(center.x - 3.0, center.y - 6.0),
+                egui::pos2(center.x + 3.0, center.y),
+            ],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(center.x + 3.0, center.y),
+                egui::pos2(center.x - 3.0, center.y + 6.0),
+            ],
+            stroke,
+        );
+    } else {
+        ui.painter().line_segment(
+            [
+                egui::pos2(center.x + 3.0, center.y - 6.0),
+                egui::pos2(center.x - 3.0, center.y),
+            ],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(center.x - 3.0, center.y),
+                egui::pos2(center.x + 3.0, center.y + 6.0),
+            ],
+            stroke,
+        );
+    }
 
     response.clicked()
 }

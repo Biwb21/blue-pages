@@ -10,7 +10,7 @@ use cli::CliArgs;
 use eframe::egui;
 use formats::epub_loader::EpubDocument;
 use formats::pdf_loader::PdfDocumentHandle;
-use state::{BookFormat, LibraryState, RecentBook};
+use state::{BookFormat, EpubColorScheme, LibraryState, RecentBook};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use sync::SyncManager;
@@ -33,13 +33,15 @@ struct BluePagesApp {
     cover_textures: HashMap<PathBuf, egui::TextureHandle>,
     error_banner: Option<String>,
     sync: SyncManager,
+    applied_theme: EpubColorScheme,
 }
 
 impl BluePagesApp {
     fn new(cc: &eframe::CreationContext<'_>, cli_args: CliArgs) -> Self {
-        BluePagesTheme::install_fonts(&cc.egui_ctx);
-        BluePagesTheme::apply(&cc.egui_ctx);
         let library = LibraryState::load();
+        let initial_theme = library.settings.epub_theme;
+        BluePagesTheme::install_fonts(&cc.egui_ctx);
+        BluePagesTheme::apply(&cc.egui_ctx, initial_theme);
 
         let app_icon = formats::load_color_image_from_bytes(APP_ICON_PNG).map(|img| {
             cc.egui_ctx
@@ -54,6 +56,7 @@ impl BluePagesApp {
             cover_textures: HashMap::new(),
             error_banner: None,
             sync: SyncManager::new(),
+            applied_theme: initial_theme,
         };
         app.preload_cached_covers(&cc.egui_ctx);
 
@@ -241,6 +244,12 @@ impl BluePagesApp {
 
 impl eframe::App for BluePagesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.library.settings.epub_theme != self.applied_theme {
+            self.applied_theme = self.library.settings.epub_theme;
+            BluePagesTheme::apply(ctx, self.applied_theme);
+        }
+        let palette = BluePagesTheme::palette(self.applied_theme);
+
         let dropped_path: Option<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -259,6 +268,7 @@ impl eframe::App for BluePagesApp {
                     &self.cover_textures,
                     self.app_icon.as_ref(),
                     self.error_banner.as_deref(),
+                    &palette,
                 );
                 match action {
                     HomeAction::None => {}
@@ -272,7 +282,8 @@ impl eframe::App for BluePagesApp {
             }
             Screen::Reader(reader) => {
                 let prev_index = reader.current_index;
-                let (action, progress_changed) = reader.show(ctx, &mut self.library.settings);
+                let (action, progress_changed) =
+                    reader.show(ctx, &mut self.library.settings, &palette);
 
                 if progress_changed {
                     let path = reader.document.path().clone();
@@ -293,15 +304,31 @@ impl eframe::App for BluePagesApp {
                     }
                 }
 
-                if let ReaderAction::BackToHome = action {
-                    let path = reader.document.path().clone();
-                    let idx = reader.current_index;
-                    let total = reader.document.total_units();
-                    self.library.update_progress(&path, idx, total, 0.0);
-                    self.sync.flush_now();
-                    self.screen = Screen::Home;
+                match action {
+                    ReaderAction::None => {}
+                    ReaderAction::BackToHome => {
+                        let path = reader.document.path().clone();
+                        let idx = reader.current_index;
+                        let total = reader.document.total_units();
+                        self.library.update_progress(&path, idx, total, 0.0);
+                        self.sync.flush_now();
+                        self.screen = Screen::Home;
+                    }
+                    ReaderAction::OpenFileDialog => {
+                        let path = reader.document.path().clone();
+                        let idx = reader.current_index;
+                        let total = reader.document.total_units();
+                        self.library.update_progress(&path, idx, total, 0.0);
+                        self.sync.flush_now();
+                        self.open_file_dialog(ctx);
+                    }
                 }
             }
+        }
+
+        if self.library.settings.epub_theme != self.applied_theme {
+            self.applied_theme = self.library.settings.epub_theme;
+            BluePagesTheme::apply(ctx, self.applied_theme);
         }
 
         if ctx.input(|i| i.viewport().close_requested()) {

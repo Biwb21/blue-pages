@@ -1,5 +1,5 @@
 use crate::state::{LibraryState, RecentBook};
-use crate::theme::BluePagesTheme;
+use crate::theme::{BluePagesTheme, ThemePalette};
 use crate::ui::icons;
 use egui::{Align, Color32, Layout, Margin, RichText, Rounding, Sense, Stroke, Vec2};
 use std::collections::HashMap;
@@ -42,65 +42,72 @@ impl HomeView {
         cover_textures: &HashMap<PathBuf, egui::TextureHandle>,
         app_icon: Option<&egui::TextureHandle>,
         error_banner: Option<&str>,
+        pal: &ThemePalette,
     ) -> HomeAction {
         let mut action = HomeAction::None;
 
-        // Barra superior do Blue Pages
+        // Barra superior minimalista harmonizada ao tema ativo
         egui::TopBottomPanel::top("blue_pages_home_navbar")
-            .exact_height(64.0)
+            .exact_height(58.0)
             .frame(
                 egui::Frame::none()
-                    .fill(BluePagesTheme::BG_NAVBAR)
-                    .stroke(Stroke::new(1.0_f32, BluePagesTheme::BORDER))
+                    .fill(pal.bg_surface)
                     .inner_margin(Margin::symmetric(24.0, 10.0)),
             )
             .show(ctx, |ui| {
+                let panel_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(panel_rect.left() - 24.0, panel_rect.bottom() + 10.0),
+                        egui::pos2(panel_rect.right() + 24.0, panel_rect.bottom() + 10.0),
+                    ],
+                    Stroke::new(1.0_f32, pal.border_subtle),
+                );
+
                 ui.horizontal_centered(|ui| {
-                    // Ícone da Ararinha-Azul + Marca BLUE PAGES
                     if let Some(icon) = app_icon {
-                        ui.image((icon.id(), Vec2::splat(34.0)));
+                        ui.image((icon.id(), Vec2::splat(30.0)));
                         ui.add_space(6.0);
                     }
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         ui.label(
                             RichText::new("BLUE")
-                                .size(21.0)
+                                .size(18.5)
                                 .strong()
-                                .color(BluePagesTheme::TEXT_PRIMARY),
+                                .color(pal.text_primary),
                         );
                         ui.label(
                             RichText::new("PAGES")
-                                .size(21.0)
+                                .size(18.5)
                                 .strong()
-                                .color(BluePagesTheme::ACCENT),
+                                .color(pal.accent),
                         );
                     });
 
                     ui.add_space(28.0);
 
-                    // Abas de navegação
-                    if nav_tab(ui, "Início", self.active_tab == HomeTab::Inicio) {
+                    if nav_tab(ui, "Início", self.active_tab == HomeTab::Inicio, pal) {
                         self.active_tab = HomeTab::Inicio;
                     }
                     ui.add_space(16.0);
-                    if nav_tab(ui, "Biblioteca", self.active_tab == HomeTab::Biblioteca) {
+                    if nav_tab(ui, "Biblioteca", self.active_tab == HomeTab::Biblioteca, pal) {
                         self.active_tab = HomeTab::Biblioteca;
                     }
 
                     ui.add_space(28.0);
 
-                    // Barra de busca arredondada (pill)
+                    // Barra de busca limpa sem borda agressiva
                     egui::Frame::none()
-                        .fill(BluePagesTheme::BG_INPUT)
-                        .rounding(Rounding::same(20.0))
-                        .stroke(Stroke::new(1.0_f32, BluePagesTheme::BORDER))
-                        .inner_margin(Margin::symmetric(14.0, 6.0))
+                        .fill(pal.bg_input)
+                        .rounding(Rounding::same(10.0))
+                        .stroke(Stroke::new(1.0_f32, pal.border_subtle))
+                        .inner_margin(Margin::symmetric(12.0, 5.0))
                         .show(ui, |ui| {
                             ui.set_min_width(220.0);
                             ui.set_max_width(340.0);
                             ui.horizontal(|ui| {
-                                icons::draw_search_icon(ui, BluePagesTheme::TEXT_MUTED);
+                                icons::draw_search_icon(ui, pal.text_muted);
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.search_query)
                                         .hint_text("Buscar obras, autores...")
@@ -111,8 +118,7 @@ impl HomeView {
                                     && ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("×")
-                                                    .color(BluePagesTheme::TEXT_SECONDARY),
+                                                RichText::new("×").color(pal.text_secondary),
                                             )
                                             .frame(false),
                                         )
@@ -123,11 +129,10 @@ impl HomeView {
                             });
                         });
 
-                    // Botão à direita para abrir EPUB / PDF
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let open_btn = ui.add_sized(
-                            [170.0, 36.0],
-                            BluePagesTheme::primary_button("+ Abrir EPUB / PDF"),
+                            [160.0, 34.0],
+                            BluePagesTheme::primary_button("+ Abrir livro", pal),
                         );
                         if open_btn.clicked() {
                             action = HomeAction::OpenFileDialog;
@@ -140,8 +145,8 @@ impl HomeView {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(BluePagesTheme::BG_HOME)
-                    .inner_margin(Margin::symmetric(28.0, 22.0)),
+                    .fill(pal.bg_canvas)
+                    .inner_margin(Margin::symmetric(28.0, 24.0)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -149,20 +154,19 @@ impl HomeView {
                     .show(ui, |ui| {
                         if let Some(err) = error_banner {
                             egui::Frame::none()
-                                .fill(Color32::from_rgb(65, 24, 28))
+                                .fill(pal.danger_bg)
                                 .rounding(Rounding::same(10.0))
-                                .stroke(Stroke::new(1.0_f32, BluePagesTheme::DANGER))
+                                .stroke(Stroke::new(1.0_f32, pal.danger))
                                 .inner_margin(Margin::same(12.0))
                                 .show(ui, |ui| {
                                     ui.label(
                                         RichText::new(format!("Aviso: {}", err))
-                                            .color(Color32::from_rgb(254, 202, 202)),
+                                            .color(pal.danger_text),
                                     );
                                 });
                             ui.add_space(16.0);
                         }
 
-                        // Filtra leituras recentes pela busca
                         let query = self.search_query.trim().to_lowercase();
                         let filtered: Vec<&RecentBook> = library
                             .recent_books
@@ -176,13 +180,12 @@ impl HomeView {
                             .collect();
 
                         if library.recent_books.is_empty() {
-                            if let HomeAction::OpenFileDialog = draw_empty_state(ui, app_icon) {
+                            if let HomeAction::OpenFileDialog = draw_empty_state(ui, app_icon, pal) {
                                 action = HomeAction::OpenFileDialog;
                             }
                             return;
                         }
 
-                        // Hero de destaque (na aba Início)
                         if self.active_tab == HomeTab::Inicio && !filtered.is_empty() {
                             let max_featured = filtered.len().min(5);
                             if self.featured_index >= max_featured {
@@ -196,6 +199,7 @@ impl HomeView {
                                 cover_textures,
                                 max_featured,
                                 &mut self.featured_index,
+                                pal,
                             ) {
                                 action = HomeAction::OpenBook(path);
                             }
@@ -203,7 +207,6 @@ impl HomeView {
                             ui.add_space(28.0);
                         }
 
-                        // Cabeçalho "Continuar lendo"
                         ui.horizontal(|ui| {
                             let heading = if self.active_tab == HomeTab::Inicio {
                                 "Continuar lendo"
@@ -212,15 +215,15 @@ impl HomeView {
                             };
                             ui.label(
                                 RichText::new(heading)
-                                    .size(20.0)
+                                    .size(19.0)
                                     .strong()
-                                    .color(BluePagesTheme::TEXT_PRIMARY),
+                                    .color(pal.text_primary),
                             );
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(format!("({})", filtered.len()))
-                                    .size(14.0)
-                                    .color(BluePagesTheme::TEXT_MUTED),
+                                    .size(13.5)
+                                    .color(pal.text_muted),
                             );
                         });
 
@@ -229,10 +232,9 @@ impl HomeView {
                         if filtered.is_empty() {
                             ui.label(
                                 RichText::new("Nenhuma obra encontrada para essa busca.")
-                                    .color(BluePagesTheme::TEXT_SECONDARY),
+                                    .color(pal.text_secondary),
                             );
                         } else {
-                            // Grid responsivo de cartões com largura e altura consistentes
                             let avail_w = ui.available_width();
                             let gap = 16.0_f32;
                             let card_w = 340.0_f32.min(avail_w);
@@ -247,6 +249,7 @@ impl HomeView {
                                             book,
                                             cover_textures,
                                             card_w,
+                                            pal,
                                         );
                                         match card_action {
                                             HomeAction::None => {}
@@ -264,16 +267,16 @@ impl HomeView {
     }
 }
 
-fn nav_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+fn nav_tab(ui: &mut egui::Ui, label: &str, active: bool, pal: &ThemePalette) -> bool {
     let text_color = if active {
-        BluePagesTheme::TEXT_PRIMARY
+        pal.text_primary
     } else {
-        BluePagesTheme::TEXT_SECONDARY
+        pal.text_secondary
     };
 
     ui.vertical(|ui| {
         let btn = ui.add(
-            egui::Button::new(RichText::new(label).size(14.5).color(text_color).strong())
+            egui::Button::new(RichText::new(label).size(14.0).color(text_color).strong())
                 .frame(false),
         );
         if active {
@@ -283,7 +286,7 @@ fn nav_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
                     egui::pos2(rect.left(), rect.bottom() + 4.0),
                     egui::pos2(rect.right(), rect.bottom() + 4.0),
                 ],
-                Stroke::new(2.5_f32, BluePagesTheme::ACCENT),
+                Stroke::new(2.0_f32, pal.accent),
             );
         }
         btn.clicked()
@@ -297,15 +300,15 @@ fn draw_hero_section(
     cover_textures: &HashMap<PathBuf, egui::TextureHandle>,
     carousel_count: usize,
     featured_index: &mut usize,
+    pal: &ThemePalette,
 ) -> Option<PathBuf> {
     let mut open_path = None;
     let total_w = ui.available_width();
-    let left_w = (total_w * 0.54).clamp(320.0, 680.0);
+    let left_w = (total_w * 0.50).clamp(300.0, 620.0);
     let right_w = (total_w - left_w - 32.0).max(260.0);
-    let banner_h = 320.0;
+    let banner_h = 300.0;
 
     ui.horizontal_top(|ui| {
-        // Coluna esquerda: Banner / Capa grande arredondada + indicadores de carrossel
         ui.vertical(|ui| {
             ui.set_width(left_w);
 
@@ -313,11 +316,11 @@ fn draw_hero_section(
                 ui.allocate_exact_size(Vec2::new(left_w, banner_h), Sense::click());
             let painter = ui.painter_at(rect);
 
-            painter.rect_filled(rect, Rounding::same(16.0), BluePagesTheme::BG_CARD);
+            painter.rect_filled(rect, Rounding::same(14.0), pal.bg_elevated);
             painter.rect_stroke(
                 rect,
-                Rounding::same(16.0),
-                Stroke::new(1.0_f32, BluePagesTheme::BORDER),
+                Rounding::same(14.0),
+                Stroke::new(1.0_f32, pal.border_subtle),
             );
 
             if let Some(tex) = cover_textures.get(&book.path) {
@@ -336,15 +339,15 @@ fn draw_hero_section(
                     rect.center() - Vec2::new(0.0, 14.0),
                     egui::Align2::CENTER_CENTER,
                     book.format.label(),
-                    egui::FontId::proportional(38.0),
-                    BluePagesTheme::ACCENT,
+                    egui::FontId::proportional(34.0),
+                    pal.accent,
                 );
                 painter.text(
-                    rect.center() + Vec2::new(0.0, 26.0),
+                    rect.center() + Vec2::new(0.0, 24.0),
                     egui::Align2::CENTER_CENTER,
                     &book.title,
-                    egui::FontId::proportional(18.0),
-                    BluePagesTheme::TEXT_SECONDARY,
+                    egui::FontId::proportional(17.0),
+                    pal.text_secondary,
                 );
             }
 
@@ -358,18 +361,18 @@ fn draw_hero_section(
                     for i in 0..carousel_count {
                         let is_active = i == *featured_index;
                         let size = if is_active {
-                            Vec2::new(22.0, 5.0)
+                            Vec2::new(20.0, 4.0)
                         } else {
-                            Vec2::new(6.0, 5.0)
+                            Vec2::new(6.0, 4.0)
                         };
                         let (dot_rect, dot_resp) = ui.allocate_exact_size(size, Sense::click());
                         let color = if is_active {
-                            BluePagesTheme::ACCENT
+                            pal.accent
                         } else {
-                            BluePagesTheme::TEXT_MUTED
+                            pal.text_muted
                         };
                         ui.painter()
-                            .rect_filled(dot_rect, Rounding::same(3.0), color);
+                            .rect_filled(dot_rect, Rounding::same(2.0), color);
                         if dot_resp.clicked() {
                             *featured_index = i;
                         }
@@ -380,24 +383,23 @@ fn draw_hero_section(
 
         ui.add_space(32.0);
 
-        // Coluna direita com largura explícita para quebra de linha limpa
         ui.vertical(|ui| {
             ui.set_width(right_w);
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             ui.label(
                 RichText::new(format!("Leitura recente · {}", book.format.label()))
-                    .size(13.0)
-                    .color(BluePagesTheme::ACCENT),
+                    .size(12.5)
+                    .color(pal.accent),
             );
 
             ui.add_space(6.0);
 
             ui.add(
                 egui::Label::new(
-                    RichText::new(book.title.to_uppercase())
-                        .size(32.0)
+                    RichText::new(&book.title)
+                        .size(28.0)
                         .strong()
-                        .color(BluePagesTheme::TEXT_PRIMARY),
+                        .color(pal.text_primary),
                 )
                 .wrap(),
             );
@@ -407,21 +409,20 @@ fn draw_hero_section(
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("por ")
-                        .size(14.0)
-                        .color(BluePagesTheme::TEXT_SECONDARY),
+                        .size(13.5)
+                        .color(pal.text_secondary),
                 );
                 ui.label(
                     RichText::new(&book.author)
-                        .size(14.0)
+                        .size(13.5)
                         .strong()
-                        .color(BluePagesTheme::TEXT_PRIMARY),
+                        .color(pal.text_primary),
                 );
-                ui.label(RichText::new("  ·  ").color(BluePagesTheme::TEXT_MUTED));
-                
+                ui.label(RichText::new("  ·  ").color(pal.text_muted));
                 ui.label(
                     RichText::new(book.progress_label())
-                        .size(14.0)
-                        .color(BluePagesTheme::TEXT_SECONDARY),
+                        .size(13.5)
+                        .color(pal.text_secondary),
                 );
             });
 
@@ -439,8 +440,8 @@ fn draw_hero_section(
             ui.add(
                 egui::Label::new(
                     RichText::new(desc)
-                        .size(14.5)
-                        .color(BluePagesTheme::TEXT_SECONDARY),
+                        .size(14.0)
+                        .color(pal.text_secondary),
                 )
                 .wrap(),
             );
@@ -453,7 +454,7 @@ fn draw_hero_section(
                 "Continuar leitura"
             };
 
-            let cta = icons::primary_play_button(ui, Vec2::new(210.0, 44.0), cta_label);
+            let cta = icons::primary_play_button(ui, Vec2::new(200.0, 42.0), cta_label, pal);
             if cta.clicked() {
                 open_path = Some(book.path.clone());
             }
@@ -468,23 +469,22 @@ fn draw_continue_reading_card(
     book: &RecentBook,
     cover_textures: &HashMap<PathBuf, egui::TextureHandle>,
     card_width: f32,
+    pal: &ThemePalette,
 ) -> HomeAction {
     let mut action = HomeAction::None;
     let inner_w = (card_width - 32.0).max(200.0);
-    let thumb_w = 68.0_f32;
-    let thumb_h = 98.0_f32;
+    let thumb_w = 64.0_f32;
+    let thumb_h = 94.0_f32;
     let text_col_w = (inner_w - thumb_w - 14.0).max(120.0);
 
-    // IMPORTANTE: ui.vertical(...) explícito dentro do Frame evita herdar o layout horizontal da linha!
-    BluePagesTheme::card_frame().show(ui, |ui| {
+    BluePagesTheme::card_frame(pal).show(ui, |ui| {
         ui.vertical(|ui| {
             ui.set_width(inner_w);
 
-            // 1. Cabeçalho do card: Badge EPUB/PDF à esquerda + botão × à direita
             ui.horizontal(|ui| {
                 ui.set_width(inner_w);
                 egui::Frame::none()
-                    .fill(BluePagesTheme::ACCENT_SOFT)
+                    .fill(pal.accent_soft)
                     .rounding(Rounding::same(6.0))
                     .inner_margin(Margin::symmetric(8.0, 2.0))
                     .show(ui, |ui| {
@@ -492,7 +492,7 @@ fn draw_continue_reading_card(
                             RichText::new(book.format.label())
                                 .size(11.0)
                                 .strong()
-                                .color(BluePagesTheme::ACCENT),
+                                .color(pal.accent),
                         );
                     });
 
@@ -500,8 +500,8 @@ fn draw_continue_reading_card(
                     let remove_btn = ui.add(
                         egui::Button::new(
                             RichText::new("×")
-                                .size(16.0)
-                                .color(BluePagesTheme::TEXT_MUTED),
+                                .size(15.5)
+                                .color(pal.text_muted),
                         )
                         .frame(false),
                     );
@@ -516,18 +516,18 @@ fn draw_continue_reading_card(
 
             ui.add_space(10.0);
 
-            // 2. Corpo do card: Capa à esquerda + Título/Progresso/Barra à direita
             ui.horizontal_top(|ui| {
                 ui.set_width(inner_w);
 
                 let (thumb_rect, thumb_resp) =
                     ui.allocate_exact_size(Vec2::new(thumb_w, thumb_h), Sense::click());
                 let painter = ui.painter_at(thumb_rect);
-                painter.rect_filled(thumb_rect, Rounding::same(8.0), BluePagesTheme::BG_INPUT);
+                painter.rect_filled(thumb_rect, Rounding::same(8.0), pal.bg_input);
 
                 if let Some(tex) = cover_textures.get(&book.path) {
                     let tex_size = tex.size_vec2();
-                    let scale = (thumb_rect.width() / tex_size.x).min(thumb_rect.height() / tex_size.y);
+                    let scale =
+                        (thumb_rect.width() / tex_size.x).min(thumb_rect.height() / tex_size.y);
                     let draw_size = tex_size * scale;
                     let img_rect = egui::Rect::from_center_size(thumb_rect.center(), draw_size);
                     painter.image(
@@ -541,8 +541,8 @@ fn draw_continue_reading_card(
                         thumb_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         book.format.label(),
-                        egui::FontId::proportional(14.0),
-                        BluePagesTheme::ACCENT,
+                        egui::FontId::proportional(13.5),
+                        pal.accent,
                     );
                 }
 
@@ -565,9 +565,9 @@ fn draw_continue_reading_card(
                     ui.add(
                         egui::Label::new(
                             RichText::new(clean_title)
-                                .size(15.0)
+                                .size(14.5)
                                 .strong()
-                                .color(BluePagesTheme::TEXT_PRIMARY),
+                                .color(pal.text_primary),
                         )
                         .wrap(),
                     );
@@ -576,32 +576,25 @@ fn draw_continue_reading_card(
 
                     ui.label(
                         RichText::new(book.progress_label())
-                            .size(12.5)
-                            .color(BluePagesTheme::TEXT_SECONDARY),
+                            .size(12.0)
+                            .color(pal.text_secondary),
                     );
 
                     ui.add_space(12.0);
 
-                    // Barra de progresso horizontal
-                    let (bar_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(text_col_w, 5.0), Sense::hover());
-                    let p = ui.painter();
-                    p.rect_filled(bar_rect, Rounding::same(3.0), BluePagesTheme::PROGRESS_BG);
-                    let fill_rect = egui::Rect::from_min_size(
-                        bar_rect.min,
-                        Vec2::new(
-                            (bar_rect.width() * book.progress_fraction()).max(6.0),
-                            bar_rect.height(),
-                        ),
+                    icons::draw_slim_progress_bar(
+                        ui,
+                        text_col_w,
+                        3.5,
+                        book.progress_fraction(),
+                        pal,
                     );
-                    p.rect_filled(fill_rect, Rounding::same(3.0), BluePagesTheme::PROGRESS_FILL);
                 });
             });
 
             ui.add_space(14.0);
 
-            // 3. Rodapé do card: Botão largura total "▶ Continuar"
-            let btn = icons::primary_play_button(ui, Vec2::new(inner_w, 38.0), "Continuar");
+            let btn = icons::primary_play_button(ui, Vec2::new(inner_w, 36.0), "Continuar", pal);
             if btn.clicked() {
                 action = HomeAction::OpenBook(book.path.clone());
             }
@@ -611,24 +604,28 @@ fn draw_continue_reading_card(
     action
 }
 
-fn draw_empty_state(ui: &mut egui::Ui, app_icon: Option<&egui::TextureHandle>) -> HomeAction {
+fn draw_empty_state(
+    ui: &mut egui::Ui,
+    app_icon: Option<&egui::TextureHandle>,
+    pal: &ThemePalette,
+) -> HomeAction {
     let mut action = HomeAction::None;
 
     ui.add_space(40.0);
     ui.vertical_centered(|ui| {
-        BluePagesTheme::card_frame().show(ui, |ui| {
-            ui.set_max_width(540.0);
+        BluePagesTheme::card_frame(pal).show(ui, |ui| {
+            ui.set_max_width(520.0);
             ui.vertical_centered(|ui| {
                 ui.add_space(16.0);
                 if let Some(icon) = app_icon {
-                    ui.image((icon.id(), Vec2::splat(72.0)));
+                    ui.image((icon.id(), Vec2::splat(68.0)));
                     ui.add_space(12.0);
                 }
                 ui.label(
-                    RichText::new("BEM-VINDO AO BLUE PAGES")
-                        .size(25.0)
+                    RichText::new("Blue Pages")
+                        .size(24.0)
                         .strong()
-                        .color(BluePagesTheme::TEXT_PRIMARY),
+                        .color(pal.text_primary),
                 );
                 ui.add_space(10.0);
                 ui.add(
@@ -636,14 +633,19 @@ fn draw_empty_state(ui: &mut egui::Ui, app_icon: Option<&egui::TextureHandle>) -
                         RichText::new(
                             "Arraste um arquivo .epub ou .pdf para esta janela ou clique no botão abaixo para começar a ler. Suas leituras recentes aparecerão automaticamente aqui.",
                         )
-                        .size(14.5)
-                        .color(BluePagesTheme::TEXT_SECONDARY),
+                        .size(14.0)
+                        .color(pal.text_secondary),
                     )
                     .wrap(),
                 );
                 ui.add_space(22.0);
-                if icons::primary_play_button(ui, Vec2::new(230.0, 44.0), "Abrir primeiro livro")
-                    .clicked()
+                if icons::primary_play_button(
+                    ui,
+                    Vec2::new(220.0, 42.0),
+                    "Abrir primeiro livro",
+                    pal,
+                )
+                .clicked()
                 {
                     action = HomeAction::OpenFileDialog;
                 }
