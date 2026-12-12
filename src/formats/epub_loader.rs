@@ -226,8 +226,7 @@ fn decode_html_entities(s: &str) -> String {
 
 
 impl EpubDocument {
-    /// Estima página virtual (~1800 caracteres/página) e porcentagem ponderada de leitura
-    pub fn page_and_percent(&self, chap_idx: usize) -> (usize, usize, f32) {
+    fn chapter_page_layout(&self) -> (Vec<usize>, usize, usize) {
         let mut chapter_chars = Vec::with_capacity(self.chapters.len());
         let mut total_chars: usize = 0;
 
@@ -248,6 +247,13 @@ impl EpubDocument {
             .max(self.chapters.len())
             .max(1);
 
+        (chapter_chars, total_chars, total_pages)
+    }
+
+    /// Estima página virtual (~1800 caracteres/página) e porcentagem ponderada de leitura
+    pub fn page_and_percent(&self, chap_idx: usize) -> (usize, usize, f32) {
+        let (chapter_chars, total_chars, total_pages) = self.chapter_page_layout();
+
         let clamped = chap_idx.min(self.chapters.len().saturating_sub(1));
         let chars_up_to: usize = chapter_chars.iter().take(clamped + 1).sum();
         let fraction = if total_chars == 0 {
@@ -260,5 +266,72 @@ impl EpubDocument {
             .clamp(1, total_pages);
 
         (current_page, total_pages, fraction * 100.0)
+    }
+
+    /// Converte um número de página virtual (base 1) para o índice do capítulo correspondente.
+    pub fn chapter_index_for_page(&self, target_page: usize) -> usize {
+        if self.chapters.is_empty() || target_page <= 1 {
+            return 0;
+        }
+
+        let (chapter_chars, total_chars, total_pages) = self.chapter_page_layout();
+        let target = target_page.clamp(1, total_pages);
+        let mut chars_up_to = 0usize;
+
+        for (idx, weight) in chapter_chars.iter().enumerate() {
+            chars_up_to += *weight;
+            let fraction = if total_chars == 0 {
+                1.0
+            } else {
+                (chars_up_to as f32 / total_chars as f32).clamp(0.0, 1.0)
+            };
+            let page = ((fraction * total_pages as f32).round() as usize).clamp(1, total_pages);
+            if page >= target {
+                return idx;
+            }
+        }
+
+        self.chapters.len().saturating_sub(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EpubBlock, EpubChapter, EpubDocument};
+    use std::path::PathBuf;
+
+    fn sample_epub() -> EpubDocument {
+        let chapters = (1..=5)
+            .map(|i| EpubChapter {
+                title: format!("Capítulo {i}"),
+                blocks: vec![EpubBlock::Paragraph("a".repeat(3600))],
+            })
+            .collect();
+
+        EpubDocument {
+            path: PathBuf::from("/tmp/sample.epub"),
+            title: "Sample".to_string(),
+            author: "Autor".to_string(),
+            description: String::new(),
+            chapters,
+            cover_bytes: None,
+        }
+    }
+
+    #[test]
+    fn maps_virtual_pages_back_to_expected_chapters() {
+        let doc = sample_epub();
+        for idx in 0..doc.chapters.len() {
+            let (page, _, _) = doc.page_and_percent(idx);
+            assert_eq!(doc.chapter_index_for_page(page), idx);
+        }
+    }
+
+    #[test]
+    fn clamps_out_of_bounds_target_pages() {
+        let doc = sample_epub();
+        assert_eq!(doc.chapter_index_for_page(0), 0);
+        assert_eq!(doc.chapter_index_for_page(1), 0);
+        assert_eq!(doc.chapter_index_for_page(9999), doc.chapters.len() - 1);
     }
 }

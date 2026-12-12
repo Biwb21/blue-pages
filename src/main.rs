@@ -1,15 +1,19 @@
+mod cli;
 mod formats;
 mod state;
+mod sync;
 mod theme;
 mod ui;
 
 use chrono::Utc;
+use cli::CliArgs;
 use eframe::egui;
 use formats::epub_loader::EpubDocument;
 use formats::pdf_loader::PdfDocumentHandle;
 use state::{BookFormat, LibraryState, RecentBook};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use sync::SyncManager;
 use theme::BluePagesTheme;
 use ui::home::{HomeAction, HomeView};
 use ui::reader::{ActiveDocument, ReaderAction, ReaderView};
@@ -28,10 +32,11 @@ struct BluePagesApp {
     app_icon: Option<egui::TextureHandle>,
     cover_textures: HashMap<PathBuf, egui::TextureHandle>,
     error_banner: Option<String>,
+    sync: SyncManager,
 }
 
 impl BluePagesApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, cli_args: CliArgs) -> Self {
         BluePagesTheme::install_fonts(&cc.egui_ctx);
         BluePagesTheme::apply(&cc.egui_ctx);
         let library = LibraryState::load();
@@ -48,8 +53,14 @@ impl BluePagesApp {
             app_icon,
             cover_textures: HashMap::new(),
             error_banner: None,
+            sync: SyncManager::new(),
         };
         app.preload_cached_covers(&cc.egui_ctx);
+
+        if let Some(ref path) = cli_args.file {
+            app.open_book(&cc.egui_ctx, path, cli_args.page);
+        }
+
         app
     }
 
@@ -76,14 +87,20 @@ impl BluePagesApp {
             .add_filter("Livros e Documentos", &["epub", "pdf"])
             .pick_file()
         {
-            self.open_book(ctx, &path);
+            self.open_book(ctx, &path, None);
         }
     }
 
-    fn open_book(&mut self, ctx: &egui::Context, path: &Path) {
+    fn open_book(&mut self, ctx: &egui::Context, path: &Path, target_page: Option<usize>) {
         self.error_banner = None;
 
-        let format = match BookFormat::from_path(path) {
+        if matches!(self.screen, Screen::Reader(_)) {
+            self.sync.flush_now();
+        }
+
+        let resolved_path = sync::normalize_book_path(path);
+
+        let format = match BookFormat::from_path(&resolved_path) {
             Some(f) => f,
             None => {
                 self.error_banner = Some(
@@ -93,48 +110,47 @@ impl BluePagesApp {
             }
         };
 
-        let existing_index = self
+        let existing_book = self
             .library
             .recent_books
             .iter()
-            .find(|b| b.path == path)
-            .map(|b| b.current_index)
-            .unwrap_or(0);
+            .find(|b| b.path == resolved_path || b.path == path);
 
-        let existing_cover = self
-            .library
-            .recent_books
-            .iter()
-            .find(|b| b.path == path)
-            .and_then(|b| b.cover_cache_path.clone());
+        let existing_index = existing_book.map(|b| b.current_index).unwrap_or(0);
+        let existing_cover = existing_book.and_then(|b| b.cover_cache_path.clone());
 
         match format {
-            BookFormat::Epub => match EpubDocument::open(path) {
+            BookFormat::Epub => match EpubDocument::open(&resolved_path) {
                 Ok(doc) => {
                     let cover_cache_path = existing_cover.or_else(|| {
                         doc.cover_bytes
                             .as_deref()
-                            .and_then(|bytes| formats::save_cover_to_cache(path, bytes))
+                            .and_then(|bytes| formats::save_cover_to_cache(&resolved_path, bytes))
                     });
 
                     if let Some(cover_path) = &cover_cache_path {
                         if let Some(img) = formats::load_color_image_from_path(cover_path) {
                             let tex = ctx.load_texture(
-                                format!("cover_{}", path.display()),
+                                format!("cover_{}", resolved_path.display()),
                                 img,
                                 egui::TextureOptions::LINEAR,
                             );
-                            self.cover_textures.insert(path.to_path_buf(), tex);
+                            self.cover_textures.insert(resolved_path.clone(), tex);
                         }
                     }
 
+                    let start_index = match target_page {
+                        Some(page) => doc.chapter_index_for_page(page),
+                        None => existing_index.min(doc.chapters.len().saturating_sub(1)),
+                    };
+
                     let recent = RecentBook {
-                        path: path.to_path_buf(),
+                        path: resolved_path.clone(),
                         title: doc.title.clone(),
                         author: doc.author.clone(),
                         description: doc.description.clone(),
                         format: BookFormat::Epub,
-                        current_index: existing_index.min(doc.chapters.len().saturating_sub(1)),
+                        current_index: start_index,
                         total_units: doc.chapters.len().max(1),
                         scroll_offset: 0.0,
                         last_opened: Utc::now(),
@@ -147,32 +163,48 @@ impl BluePagesApp {
                             doc,
                             inline_textures: HashMap::new(),
                         },
-                        existing_index,
+                        start_index,
+                    );
+                    let (cur_page, total_pages, percent) =
+                        reader.document.page_and_percent(reader.current_index);
+                    self.sync.on_book_opened(
+                        reader.document.path(),
+                        reader.document.title(),
+                        cur_page,
+                        total_pages,
+                        percent,
                     );
                     self.screen = Screen::Reader(reader);
                 }
                 Err(e) => self.error_banner = Some(e),
             },
-            BookFormat::Pdf => match PdfDocumentHandle::open(path, ctx.clone()) {
+            BookFormat::Pdf => match PdfDocumentHandle::open(&resolved_path, ctx.clone()) {
                 Ok(mut pdf) => {
                     let cover_cache_path = existing_cover.or_else(|| {
                         pdf.take_cover_image()
-                            .and_then(|img| formats::save_color_image_cover(path, &img))
+                            .and_then(|img| formats::save_color_image_cover(&resolved_path, &img))
                     });
 
                     if let Some(cover_path) = &cover_cache_path {
                         if let Some(img) = formats::load_color_image_from_path(cover_path) {
                             let tex = ctx.load_texture(
-                                format!("cover_{}", path.display()),
+                                format!("cover_{}", resolved_path.display()),
                                 img,
                                 egui::TextureOptions::LINEAR,
                             );
-                            self.cover_textures.insert(path.to_path_buf(), tex);
+                            self.cover_textures.insert(resolved_path.clone(), tex);
                         }
                     }
 
+                    let start_index = match target_page {
+                        Some(page) => page
+                            .saturating_sub(1)
+                            .min(pdf.page_count.saturating_sub(1)),
+                        None => existing_index.min(pdf.page_count.saturating_sub(1)),
+                    };
+
                     let recent = RecentBook {
-                        path: path.to_path_buf(),
+                        path: resolved_path.clone(),
                         title: pdf.title.clone(),
                         author: pdf.author.clone(),
                         description: format!(
@@ -181,7 +213,7 @@ impl BluePagesApp {
                             pdf.backend_name()
                         ),
                         format: BookFormat::Pdf,
-                        current_index: existing_index.min(pdf.page_count.saturating_sub(1)),
+                        current_index: start_index,
                         total_units: pdf.page_count.max(1),
                         scroll_offset: 0.0,
                         last_opened: Utc::now(),
@@ -189,7 +221,16 @@ impl BluePagesApp {
                     };
                     self.library.upsert_book(recent);
 
-                    let reader = ReaderView::new(ActiveDocument::Pdf(pdf), existing_index);
+                    let reader = ReaderView::new(ActiveDocument::Pdf(pdf), start_index);
+                    let (cur_page, total_pages, percent) =
+                        reader.document.page_and_percent(reader.current_index);
+                    self.sync.on_book_opened(
+                        reader.document.path(),
+                        reader.document.title(),
+                        cur_page,
+                        total_pages,
+                        percent,
+                    );
                     self.screen = Screen::Reader(reader);
                 }
                 Err(e) => self.error_banner = Some(e),
@@ -207,7 +248,7 @@ impl eframe::App for BluePagesApp {
                 .find_map(|f| f.path.clone())
         });
         if let Some(path) = dropped_path {
-            self.open_book(ctx, &path);
+            self.open_book(ctx, &path, None);
         }
 
         match &mut self.screen {
@@ -222,7 +263,7 @@ impl eframe::App for BluePagesApp {
                 match action {
                     HomeAction::None => {}
                     HomeAction::OpenFileDialog => self.open_file_dialog(ctx),
-                    HomeAction::OpenBook(path) => self.open_book(ctx, &path),
+                    HomeAction::OpenBook(path) => self.open_book(ctx, &path, None),
                     HomeAction::RemoveBook(path) => {
                         self.library.remove_book(&path);
                         self.cover_textures.remove(&path);
@@ -230,6 +271,7 @@ impl eframe::App for BluePagesApp {
                 }
             }
             Screen::Reader(reader) => {
+                let prev_index = reader.current_index;
                 let (action, progress_changed) = reader.show(ctx, &mut self.library.settings);
 
                 if progress_changed {
@@ -237,6 +279,18 @@ impl eframe::App for BluePagesApp {
                     let idx = reader.current_index;
                     let total = reader.document.total_units();
                     self.library.update_progress(&path, idx, total, 0.0);
+
+                    if idx != prev_index {
+                        let (cur_page, total_pages, percent) =
+                            reader.document.page_and_percent(idx);
+                        self.sync.on_page_changed(
+                            &path,
+                            reader.document.title(),
+                            cur_page,
+                            total_pages,
+                            percent,
+                        );
+                    }
                 }
 
                 if let ReaderAction::BackToHome = action {
@@ -244,14 +298,31 @@ impl eframe::App for BluePagesApp {
                     let idx = reader.current_index;
                     let total = reader.document.total_units();
                     self.library.update_progress(&path, idx, total, 0.0);
+                    self.sync.flush_now();
                     self.screen = Screen::Home;
                 }
             }
         }
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.sync.flush_now();
+        } else {
+            self.sync.tick(ctx);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.sync.flush_now();
     }
 }
 
 fn main() -> eframe::Result {
+    let cli_args = CliArgs::parse();
+    if cli_args.show_help {
+        print!("{}", CliArgs::usage());
+        return Ok(());
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_app_id("blue-pages")
         .with_title("Blue Pages — Leitor de EPUB e PDF")
@@ -270,6 +341,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Blue Pages",
         options,
-        Box::new(|cc| Ok(Box::new(BluePagesApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(BluePagesApp::new(cc, cli_args)))),
     )
 }

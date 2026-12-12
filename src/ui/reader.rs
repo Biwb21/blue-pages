@@ -80,6 +80,7 @@ pub struct ReaderView {
     pub is_fullscreen: bool,
     pub page_input_buf: String,
     pub scroll_to_index: Option<usize>,
+    skip_vertical_sync_frames: u8,
 }
 
 impl ReaderView {
@@ -92,6 +93,7 @@ impl ReaderView {
             is_fullscreen: false,
             page_input_buf: (clamped + 1).to_string(),
             scroll_to_index: Some(clamped),
+            skip_vertical_sync_frames: if clamped > 0 { 2 } else { 0 },
         }
     }
 
@@ -116,12 +118,14 @@ impl ReaderView {
                     self.current_index += 1;
                     self.page_input_buf = (self.current_index + 1).to_string();
                     self.scroll_to_index = Some(self.current_index);
+                    self.skip_vertical_sync_frames = 2;
                     progress_changed = true;
                 }
                 if i.key_pressed(Key::ArrowLeft) && self.current_index > 0 {
                     self.current_index -= 1;
                     self.page_input_buf = (self.current_index + 1).to_string();
                     self.scroll_to_index = Some(self.current_index);
+                    self.skip_vertical_sync_frames = 2;
                     progress_changed = true;
                 }
                 if i.key_pressed(Key::F) {
@@ -227,6 +231,7 @@ impl ReaderView {
                                 ReadingMode::Vertical => ReadingMode::Paged,
                             };
                             self.scroll_to_index = Some(self.current_index);
+                            self.skip_vertical_sync_frames = 2;
                             progress_changed = true;
                         }
 
@@ -249,6 +254,7 @@ impl ReaderView {
                             self.current_index += 1;
                             self.page_input_buf = (self.current_index + 1).to_string();
                             self.scroll_to_index = Some(self.current_index);
+                            self.skip_vertical_sync_frames = 2;
                             progress_changed = true;
                         }
 
@@ -269,6 +275,7 @@ impl ReaderView {
                             self.current_index -= 1;
                             self.page_input_buf = (self.current_index + 1).to_string();
                             self.scroll_to_index = Some(self.current_index);
+                            self.skip_vertical_sync_frames = 2;
                             progress_changed = true;
                         }
                     });
@@ -522,6 +529,7 @@ impl ReaderView {
                                         if resp.clicked() {
                                             self.current_index = idx;
                                             self.scroll_to_index = Some(idx);
+                                            self.skip_vertical_sync_frames = 2;
                                             progress_changed = true;
                                         }
                                     }
@@ -544,6 +552,7 @@ impl ReaderView {
                                         if p >= 1 && p <= pdf_total {
                                             self.current_index = p - 1;
                                             self.scroll_to_index = Some(self.current_index);
+                                            self.skip_vertical_sync_frames = 2;
                                             progress_changed = true;
                                         }
                                     }
@@ -608,6 +617,7 @@ impl ReaderView {
                                             self.current_index = idx;
                                             self.page_input_buf = (idx + 1).to_string();
                                             self.scroll_to_index = Some(idx);
+                                            self.skip_vertical_sync_frames = 2;
                                             progress_changed = true;
                                         }
                                     }
@@ -665,6 +675,7 @@ impl ReaderView {
                             {
                                 settings.mode = ReadingMode::Vertical;
                                 self.scroll_to_index = Some(self.current_index);
+                                self.skip_vertical_sync_frames = 2;
                                 progress_changed = true;
                             }
                         });
@@ -1072,7 +1083,9 @@ impl ReaderView {
                 });
             });
 
-        if let Some((vis_idx, _)) = best_visible_idx {
+        if self.skip_vertical_sync_frames > 0 {
+            self.skip_vertical_sync_frames -= 1;
+        } else if let Some((vis_idx, _)) = best_visible_idx {
             if vis_idx != self.current_index {
                 self.current_index = vis_idx;
                 self.page_input_buf = (vis_idx + 1).to_string();
