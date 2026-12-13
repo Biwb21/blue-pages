@@ -37,16 +37,16 @@ impl ActiveDocument {
         }
     }
 
-    pub fn subtitle(&self, index: usize) -> String {
+    pub fn subtitle(&self, index: usize) -> Option<String> {
         match self {
-            ActiveDocument::Epub { doc, .. } => doc
-                .chapters
-                .get(index)
-                .map(|c| c.title.clone())
-                .unwrap_or_else(|| format!("Capítulo {}", index + 1)),
-            ActiveDocument::Pdf(pdf) => {
-                format!("PÁGINA {} DE {}", index + 1, pdf.page_count.max(1))
+            ActiveDocument::Epub { doc, .. } => {
+                doc.current_toc_title(index).map(|s| s.to_string())
             }
+            ActiveDocument::Pdf(pdf) => Some(format!(
+                "PÁGINA {} DE {}",
+                index + 1,
+                pdf.page_count.max(1)
+            )),
         }
     }
 
@@ -217,21 +217,30 @@ impl ReaderView {
                     ui.add_space(6.0);
 
                     let title_text = truncate_chars(self.document.title(), 44);
-                    let subtitle_text = truncate_chars(&self.document.subtitle(self.current_index), 52);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
+                    if let Some(sub) = self.document.subtitle(self.current_index) {
+                        let subtitle_text = truncate_chars(&sub, 52);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(
+                                RichText::new(title_text)
+                                    .size(11.5)
+                                    .color(pal.text_muted),
+                            );
+                            ui.label(
+                                RichText::new(subtitle_text)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                        });
+                    } else {
                         ui.label(
                             RichText::new(title_text)
-                                .size(11.5)
-                                .color(pal.text_muted),
-                        );
-                        ui.label(
-                            RichText::new(subtitle_text)
                                 .size(13.5)
                                 .strong()
                                 .color(pal.text_primary),
                         );
-                    });
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -319,7 +328,7 @@ impl ReaderView {
                 ui.horizontal_centered(|ui| {
                     let status_text = if self.document.is_epub() {
                         format!(
-                            "Pág. ~{} de {}  ·  Cap. {} de {}  ·  {:.1}%",
+                            "Pág. ~{} de {}  ·  Seção {} de {}  ·  {:.1}%",
                             cur_page,
                             total_pages,
                             self.current_index + 1,
@@ -450,65 +459,91 @@ impl ReaderView {
 
                     ui.add_space(14.0);
 
+                    let mut epub_jump_to: Option<usize> = None;
                     match &self.document {
                         ActiveDocument::Epub { doc, .. } => {
-                            egui::ScrollArea::vertical()
-                                .id_salt("toc_epub_scroll")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    for (idx, chap) in doc.chapters.iter().enumerate() {
-                                        let is_current = idx == self.current_index;
-                                        let (row_rect, resp) = ui.allocate_exact_size(
-                                            Vec2::new(ui.available_width(), 32.0),
-                                            Sense::click(),
-                                        );
-
-                                        let bg = if is_current {
-                                            pal.accent_soft
-                                        } else if resp.hovered() {
-                                            pal.bg_hover
-                                        } else {
-                                            Color32::TRANSPARENT
-                                        };
-                                        ui.painter()
-                                            .rect_filled(row_rect, Rounding::same(8.0), bg);
-
-                                        if is_current {
-                                            let indicator = egui::Rect::from_min_size(
-                                                egui::pos2(row_rect.left() + 2.0, row_rect.top() + 7.0),
-                                                Vec2::new(3.0, row_rect.height() - 14.0),
+                            if doc.toc.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Este EPUB não possui sumário.")
+                                            .size(13.0)
+                                            .color(pal.text_muted),
+                                    )
+                                    .wrap(),
+                                );
+                            } else {
+                                let active_toc = doc.active_toc_index(self.current_index);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("toc_epub_scroll")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                        for (toc_idx, entry) in doc.toc.iter().enumerate() {
+                                            let is_current = active_toc == Some(toc_idx);
+                                            let (row_rect, resp) = ui.allocate_exact_size(
+                                                Vec2::new(ui.available_width(), 32.0),
+                                                Sense::click(),
                                             );
+
+                                            let bg = if is_current {
+                                                pal.accent_soft
+                                            } else if resp.hovered() {
+                                                pal.bg_hover
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            };
                                             ui.painter().rect_filled(
-                                                indicator,
-                                                Rounding::same(2.0),
-                                                pal.accent,
+                                                row_rect,
+                                                Rounding::same(8.0),
+                                                bg,
                                             );
+
+                                            if is_current {
+                                                let indicator = egui::Rect::from_min_size(
+                                                    egui::pos2(
+                                                        row_rect.left() + 2.0,
+                                                        row_rect.top() + 7.0,
+                                                    ),
+                                                    Vec2::new(3.0, row_rect.height() - 14.0),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    indicator,
+                                                    Rounding::same(2.0),
+                                                    pal.accent,
+                                                );
+                                            }
+
+                                            let depth_clamped = entry.depth.min(3);
+                                            let indent = (depth_clamped as f32) * 12.0;
+                                            let max_chars = 26usize.saturating_sub(depth_clamped * 2);
+                                            let title_short = truncate_chars(&entry.title, max_chars);
+                                            let text_col = if is_current {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            };
+
+                                            ui.painter().text(
+                                                egui::pos2(
+                                                    row_rect.left() + 12.0 + indent,
+                                                    row_rect.center().y,
+                                                ),
+                                                egui::Align2::LEFT_CENTER,
+                                                &title_short,
+                                                FontId::proportional(13.0),
+                                                text_col,
+                                            );
+
+                                            let clicked = resp.clicked();
+                                            if title_short != entry.title {
+                                                resp.on_hover_text(&entry.title);
+                                            }
+                                            if clicked {
+                                                epub_jump_to = Some(entry.chapter_index);
+                                            }
                                         }
-
-                                        let title_short = truncate_chars(&chap.title, 25);
-                                        let text_col = if is_current {
-                                            pal.text_primary
-                                        } else {
-                                            pal.text_secondary
-                                        };
-
-                                        ui.painter().text(
-                                            egui::pos2(row_rect.left() + 12.0, row_rect.center().y),
-                                            egui::Align2::LEFT_CENTER,
-                                            format!("{}. {}", idx + 1, title_short),
-                                            FontId::proportional(13.0),
-                                            text_col,
-                                        );
-
-                                        if resp.clicked() {
-                                            self.current_index = idx;
-                                            self.scroll_to_index = Some(idx);
-                                            self.skip_vertical_sync_frames = 2;
-                                            progress_changed = true;
-                                        }
-                                    }
-                                });
+                                    });
+                            }
                         }
                         ActiveDocument::Pdf(pdf) => {
                             let pdf_total = pdf.page_count;
@@ -617,6 +652,13 @@ impl ReaderView {
                                     }
                                 });
                         }
+                    }
+                    if let Some(target_idx) = epub_jump_to {
+                        self.current_index = target_idx;
+                        self.page_input_buf = (target_idx + 1).to_string();
+                        self.scroll_to_index = Some(target_idx);
+                        self.skip_vertical_sync_frames = 2;
+                        progress_changed = true;
                     }
                 });
         }
@@ -946,7 +988,6 @@ impl ReaderView {
                                 render_epub_chapter_card(
                                     ctx,
                                     ui,
-                                    &chapter.title,
                                     &chapter.blocks,
                                     inline_textures,
                                     settings,
@@ -1073,7 +1114,6 @@ impl ReaderView {
                                     render_epub_chapter_card(
                                         ctx,
                                         ui,
-                                        &chapter.title,
                                         &chapter.blocks,
                                         inline_textures,
                                         settings,
@@ -1119,7 +1159,6 @@ impl ReaderView {
 fn render_epub_chapter_card(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
-    title: &str,
     blocks: &[EpubBlock],
     inline_textures: &mut HashMap<String, egui::TextureHandle>,
     settings: &ReaderSettings,
@@ -1137,31 +1176,27 @@ fn render_epub_chapter_card(
         .show(ui, |ui| {
             ui.set_width(col_width);
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .font(FontId::new(font_size * 1.45, family.clone()))
-                            .strong()
-                            .color(pal.page_heading),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(18.0);
-
-                for block in blocks {
+                for (block_idx, block) in blocks.iter().enumerate() {
                     match block {
-                        EpubBlock::Heading(text) => {
-                            ui.add_space(10.0);
+                        EpubBlock::Heading { level, text } => {
+                            if block_idx > 0 {
+                                ui.add_space(12.0);
+                            }
+                            let scale = match level {
+                                1 => 1.45,
+                                2 => 1.28,
+                                _ => 1.15,
+                            };
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(text)
-                                        .font(FontId::new(font_size * 1.2, family.clone()))
+                                        .font(FontId::new(font_size * scale, family.clone()))
                                         .strong()
                                         .color(pal.page_heading),
                                 )
                                 .wrap(),
                             );
-                            ui.add_space(6.0);
+                            ui.add_space(10.0);
                         }
                         EpubBlock::Paragraph(text) => {
                             ui.add(
